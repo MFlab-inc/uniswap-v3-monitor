@@ -3,13 +3,28 @@ on:
   schedule:
     - cron: "10 0 * * *"      # 毎日 00:10 UTC（09:10 JST）
   workflow_dispatch:           # 手動実行も可
+    inputs:
+      refetch_from:
+        description: "この日付以降を取り直す（例: 2026-09-06）。空欄なら通常の日次収集"
+        required: false
+        default: ""
+      chains:
+        description: "対象チェーン（空白区切り。空欄なら全チェーン）"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
+# data/ へ書き込むジョブを同時に走らせない（日次収集と手動の取り直しが重なると push が衝突する）
+concurrency:
+  group: uv3-data
+  cancel-in-progress: false
+
 jobs:
   collect:
     runs-on: ubuntu-latest
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,12 +38,24 @@ jobs:
           RPC_ARBITRUM: ${{ secrets.RPC_ARBITRUM }}
           RPC_BSC:      ${{ secrets.RPC_BSC }}
           RPC_UNICHAIN: ${{ secrets.RPC_UNICHAIN }}
-        run: python collect.py
+          REFETCH_FROM: ${{ inputs.refetch_from }}
+          CHAINS:       ${{ inputs.chains }}
+        run: |
+          ARGS=""
+          if [ -n "$REFETCH_FROM" ]; then ARGS="--refetch-from $REFETCH_FROM"; fi
+          python collect.py $ARGS $CHAINS
+      # ETH/BTC プール（Base・Ethereum）の日次データ。data/<chain>.csv と同じブロックで読むので
+      # 必ず collect の後に実行する。失敗しても本体のデータは commit する。
+      - name: extra (ETH/BTC)
+        continue-on-error: true
+        env:
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+          RPC_BASE:     ${{ secrets.RPC_BASE }}
+        run: python tools/fetch_lp_extra.py
       - name: commit
         run: |
           git config user.name  "uv3-monitor"
           git config user.email "bot@users.noreply.github.com"
           git add data/
           git diff --cached --quiet || git commit -m "data: $(date -u +%F)"
-          git push
-          
+          git push || (git pull --rebase && git push)

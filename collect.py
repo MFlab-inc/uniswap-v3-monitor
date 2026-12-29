@@ -15,13 +15,21 @@ Uniswap V3 LP 収益力モニター  ── collect.py
       python collect.py --backfill 400            # 全チェーン、直近400日分
       python collect.py --backfill 30 base         # base のみ、直近30日分
 
+  修復（指定した日以降を、各日 00:00 UTC のブロックで取り直して置き換える）:
+      python collect.py --refetch-from 2026-09-06            # 全チェーン
+      python collect.py --refetch-from 2026-09-06 ethereum   # ethereum のみ
+    別のプールが混ざった行・欠けた日・収集時刻がずれた行を、まとめて直すときに使う。
+
 RPC URL は環境変数から読む（config.json の rpc_env 参照）。
 未設定のチェーンは自動でスキップし、他のチェーンの処理は継続する。
 
 プールの決め方は2通り:
   - config.json に "pool" が無いチェーン: factory から weth/usdc の全手数料ティアを
-    探索し、流動性最大のプールを自動選択する（find_pool）。
-  - "pool" が指定されているチェーン（bsc, unichain）: そのプールを直接使い、
+    探索し、流動性最大のプールを自動選択する（find_pool）。この方式は日によって
+    採用プールが入れ替わることがある（2026-09-21 以降の ethereum で、0.05% と 0.30% が
+    交互に記録された）。feeGrowthGlobal は別プールをまたいで差分を取れないため、
+    継続観測するチェーンは "pool" で固定すること（現在は全チェーン固定）。
+  - "pool" が指定されているチェーン: そのプールを直接使い、
     token0/token1/fee/decimals/symbol をプール自身に問い合わせて構成を判定する
     （inspect_pool）。COINPOOL が実際に運用するプールが ETH/USDC とは限らない
     （例: BNB Smart Chain は BNB/USDT）ため、factory 探索をスキップする。
@@ -34,7 +42,7 @@ RPC URL は環境変数から読む（config.json の rpc_env 参照）。
     CSV には10進文字列として保存し、JavaScript 側では BigInt で読むこと。
 """
 import csv, json, math, os, sys, time, urllib.request
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 
 CFG = json.load(open("config.json", encoding="utf-8"))
 Q96, Q128 = 2 ** 96, 2 ** 128
@@ -51,6 +59,7 @@ SEL = {
     "symbol": "0x95d89b41",
 }
 FEE_TIERS = (100, 500, 3000, 10000)
+HEAL_DAYS = 2   # 日次収集で、当日に加えて何日前までの取りこぼしを自動で埋めるか
 
 
 class RPC:
@@ -308,7 +317,7 @@ def locate(rpc, name, c, verbose=False):
         return pool, fee, base0, m["d0"], m["d1"], warn
 
 
-def run_chain(name, c, backfill_days=0):
+def run_chain(name, c, backfill_days=0, refetch_from=None):
     url = os.environ.get(c["rpc_env"], "")
     if not url:
         print(f"[{name}] 環境変数 {c['rpc_env']} が未設定。スキップ")
@@ -326,17 +335,36 @@ def run_chain(name, c, backfill_days=0):
 
     path = f"data/{name}.csv"
     rows = load_csv(path)
-    have = {r["date"] for r in rows}
 
-    # プールが前回と変わっていないか確認する。factory探索は毎回「現時点で最も流動性が
-    # 大きいプール」を選び直すため、手数料ティア移行等でプールが変わることがあり得る。
-    # feeGrowthGlobalは別コントラクトの値を跨いで差分を取ってはならないため、
-    # 気付けるよう警告のみ出す（実際のスキップ処理はダッシュボード側のpool列比較で行う）。
-    if rows:
+    # 「取得済み」とみなす日付を決める。ここに入らない日付は取り直し、同じ日付の古い行を
+    # 置き換える（save_csv は同じ日付なら後から足した行を残す）。
+    #  - --refetch-from で指定した日以降は、すべて取り直す。
+    #  - プールを固定しているチェーン（config.json に "pool" あり）では、記録済みの行の
+    #    プールが固定先と違えば未取得として扱う。feeGrowthGlobal は別コントラクトの値を
+    #    またいで差分を取ってはならないため、別プールの行を残さない。
+    #  - 固定していないチェーンは従来どおり（日付があれば取得済み）。
+    pinned = bool(c.get("pool"))
+
+    def other_pool(r):
+        return pinned and bool(r.get("pool")) and r["pool"].lower() != pool.lower()
+
+    have = {r["date"] for r in rows
+            if not (refetch_from and r["date"] >= refetch_from) and not other_pool(r)}
+    n_other = sum(1 for r in rows if other_pool(r))
+    if n_other:
+        first_other = min(r["date"] for r in rows if other_pool(r))
+        print(f"  ⚠ 固定先と違うプールの行が {n_other} 行ある（最古 {first_other}）。"
+              f"今回の対象期間に入る分は取り直して置き換える。期間外の分を直すには "
+              f"--refetch-from {first_other} {name} を実行する")
+    if not pinned and rows:
+        # 固定していないチェーンは、factory 探索が毎回「現時点で流動性が最大のプール」を
+        # 選び直すため、プールが入れ替わることがある。気付けるよう警告を出す
+        # （差分計算のスキップはダッシュボード側の pool 列比較で行う）。
         prev_pool = rows[-1].get("pool", "")
         if prev_pool and prev_pool.lower() != pool.lower():
             print(f"  ⚠ プールが変わりました（前回={prev_pool} → 今回={pool}）。"
-                  f"この日を境に feeGrowthGlobal の差分計算はダッシュボード側でスキップされる")
+                  f"この日を境に feeGrowthGlobal の差分計算はダッシュボード側でスキップされる。"
+                  f"継続観測するなら config.json に \"pool\" を指定して固定すること")
 
     # ここから先は個別チェーンの一時的なRPC不調（eth_blockNumber等）で例外が出ても、
     # 他のチェーンの処理を止めないようにする。finally で必ず save_csv を呼ぶことで、
@@ -346,19 +374,29 @@ def run_chain(name, c, backfill_days=0):
         latest = rpc.latest()
         today = datetime.now(timezone.utc).date()
 
-        if backfill_days:
+        if refetch_from:
+            start = date.fromisoformat(refetch_from)
+            targets = [start + timedelta(days=i) for i in range((today - start).days + 1)]
+        elif backfill_days:
             targets = [today - timedelta(days=i) for i in range(backfill_days, 0, -1)]
         else:
-            targets = [today]
+            # 日次収集: 当日に加えて直近 HEAL_DAYS 日も対象にする。前日までの実行が失敗して
+            # 欠けた日があれば、ここで自動的に埋まる（取得済みの日は下でスキップされる）。
+            targets = [today - timedelta(days=i) for i in range(HEAL_DAYS, -1, -1)]
 
-        cur = max(1, latest - int(backfill_days * 86400 / c["block_sec"]) - 1000) if backfill_days else latest
+        # どのモードでも、各日 00:00 UTC の時点のブロックで記録する。
+        # （以前の日次収集は「実行した時点の最新ブロック」で記録していたため、実行時刻の
+        #   ずれで行と行の間隔が半日〜1日強までばらつき、timestamp 列（00:00 UTC）とも
+        #   食い違っていた。backfill で取った行とは最初から同じ決め方になる。）
+        span_days = (today - targets[0]).days + 1 if targets else 1
+        cur = max(1, latest - int(span_days * 86400 / c["block_sec"]) - 1000)
         for d in targets:
             ds = d.isoformat()
             if ds in have:
                 continue
             ts = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
             try:
-                blk = latest if not backfill_days else block_at(rpc, ts, cur, latest, c["block_sec"])
+                blk = block_at(rpc, ts, cur, latest, c["block_sec"])
                 cur = blk
                 s = snapshot(rpc, pool, d0, d1, base0, blk)
                 rows.append({"date": ds, "timestamp": ts, "pool": pool, "pair": c.get("pair", "?"),
@@ -412,11 +450,25 @@ def verify():
 if __name__ == "__main__":
     if "--verify" in sys.argv:
         verify(); sys.exit(0)
-    bf = 0
-    if "--backfill" in sys.argv:
-        bf = int(sys.argv[sys.argv.index("--backfill") + 1])
-    only = [a for a in sys.argv[1:] if a in CFG["chains"]]
+    args = sys.argv[1:]
+    bf, rf, only, i = 0, None, [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--backfill":
+            bf = int(args[i + 1]); i += 2; continue
+        if a == "--refetch-from":
+            rf = args[i + 1]
+            date.fromisoformat(rf)          # 形式が違えばここで止まる（YYYY-MM-DD）
+            i += 2; continue
+        if a in CFG["chains"]:
+            only.append(a); i += 1; continue
+        # 以前は知らない引数を黙って無視していたため、チェーン名の打ち間違いが
+        # 「全チェーンを実行」になっていた。知らない引数は止める。
+        print(f"不明な引数: {a}  （使えるチェーン名: {', '.join(CFG['chains'])}）")
+        sys.exit(2)
+    if bf and rf:
+        print("--backfill と --refetch-from は同時に指定できません"); sys.exit(2)
     for name, c in CFG["chains"].items():
         if only and name not in only:
             continue
-        run_chain(name, c, bf)
+        run_chain(name, c, bf, rf)

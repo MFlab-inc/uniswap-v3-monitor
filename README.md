@@ -17,6 +17,8 @@ DefiLlama 等の外部APIではなく、プールコントラクトが記録す�
 GitHub Actions（毎日 00:10 UTC = 09:10 JST）
   └ collect.py  ── RPC(アーカイブノード) ──▶ 各チェーンのプール
         └ data/<chain>.csv に1行追記 → 自動 commit
+  └ tools/fetch_lp_extra.py ── 同じブロックで ETH/BTC プールも読む
+        └ data/extra/*.csv に1行追記 → 自動 commit
 index.html（GitHub Pages）── CSV(BigInt) を読んで年率利回り・取引量・流動性を算出/表示
 ```
 
@@ -24,16 +26,25 @@ index.html（GitHub Pages）── CSV(BigInt) を読んで年率利回り・取
 
 | チェーン | ペア | プールの決め方 | 資産クラス |
 |---|---|---|---|
-| Ethereum | ETH/USDC | factory 探索（全手数料ティア中、流動性最大） | eth |
-| Optimism | ETH/USDC | factory 探索（USDC ネイティブ/ブリッジ両対応） | eth |
-| Base | ETH/USDC | factory 探索 | eth |
-| Arbitrum | ETH/USDC | factory 探索（USDC ネイティブ/ブリッジ両対応） | eth |
+| Ethereum | ETH/USDC | **プール直接指定**（`0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640`、0.05%） | eth |
+| Optimism | ETH/USDC | **プール直接指定**（`0xc1738d90e2e26c35784a0d3e3d8a9f795074bca4`、0.30%） | eth |
+| Base | ETH/USDC | **プール直接指定**（`0x6c561b446416e1a00e8e93e221854d6ea4171372`、0.30%） | eth |
+| Arbitrum | ETH/USDC | **プール直接指定**（`0xc6962004f452be9203591991d15f6b388e09e8d0`、0.05%） | eth |
 | BNB Smart Chain | **BNB/USDT** | **プール直接指定**（`0x6fe9E9de56356F7eDBfcBB29FAB7cd69471a4869`） | **other（参考）** |
 | Unichain | ETH/USDC | **プール直接指定**（`0x8927058918e3CFf6F55EfE45A58db1be1F069E49`） | eth |
 
-BSC と Unichain は factory 探索を行わず、`config.json` の `pool` に直接指定された
+6チェーンとも factory 探索を行わず、`config.json` の `pool` に直接指定された
 プールを使う。`token0()`/`token1()`/`fee()`/`decimals()`/`symbol()` をそのプールに
 問い合わせて構成を自動判定する（`collect.py` の `inspect_pool()`）。
+
+**プールを固定している理由**: `pool` を書かないチェーンは、factory から全手数料ティアを
+探索して「その時点で流動性が最大のプール」を選ぶ（`find_pool()`）。この方式だと、日に
+よって採用プールが入れ替わることがある。実際に 2026-09-21 以降の Ethereum では 0.05% と
+0.30% が交互に記録され、`feeGrowthGlobal` の差分をほとんど計算できなくなった（当初は
+Ethereum / Optimism / Base / Arbitrum が探索方式だった）。継続して観測するチェーンは
+必ず `pool` で固定すること。固定先を変えるときは、変更後に
+`python collect.py --refetch-from <日付> <チェーン>` で取り直す。新しいチェーンを足す
+前の調査には、探索方式（`pool` なしで `--verify`）がそのまま使える。
 
 **BNB/USDT は原資産が ETH ではないため、ETH系のチェーンと同列に並べて比較しては
 ならない。** 収益力（単位流動性あたりの手数料）としての比較自体は成立するが、原資産の
@@ -98,6 +109,9 @@ python collect.py --verify
   → 価格 612.340000  (BNB/USDT)  ← 実勢と合っていれば設定は正しい
 ```
 
+（`pool` を固定したチェーンは、ETH/USDC でも下の bsc の例と同じ「プール直接指定」の形式で
+表示される。上の arbitrum の例は、`pool` を書かずに探索させた場合の表示。）
+
 **最後に出る価格が実勢の相場と合っているかどうかで、設定（アドレス・decimals・
 どちらが原資産か）の正誤を判断できる。** ETH系チェーンは ETH 価格、BSC は BNB 価格が
 出るはず。大きくずれる場合（特に 10^12 倍・10^18 倍のようなオーダーのズレ）は
@@ -121,21 +135,49 @@ python collect.py --backfill 400            # 全チェーン、環境変数が�
 ```
 ブロック番号は二分探索ではなく、チェーンごとのブロック間隔（`config.json` の
 `block_sec`）から推定して数回で収束させるため高速（例: Base で2,184点を111秒で取得
-した実績あり）。同じチェーンに対して再実行しても、既存の日付は上書きされず
-（日付キーで重複排除）、他チェーンの処理には影響しない。
+した実績あり）。同じチェーンに対して再実行しても、取得済みの日付は取り直さず
+（日付キーで重複排除）、他チェーンの処理には影響しない。ただし、プールを固定している
+チェーンで、固定先と違うプールの行が対象期間にあれば、その行は取り直して置き換える。
 
 `data/base.csv` には Base の実データ 888日分が同梱済み。他チェーンも同様の手順で
 `data/<chain>.csv` を作成し、commit すれば以降は Actions が毎日1行ずつ追記する。
+
+## 取り直しと、日次収集の動き
+
+### 取り直す（別プールが混ざった行・欠けた日・収集時刻のずれの修復）
+```bash
+python collect.py --refetch-from 2026-09-06            # 全チェーン。その日以降を取り直して置き換える
+python collect.py --refetch-from 2026-09-06 ethereum   # ethereum のみ
+```
+指定した日から当日までの全日を、各日 00:00 UTC の時点のブロックで読み直し、同じ日付の
+行を置き換える。指定日より前の行は書き換えない。
+
+GitHub 上で実行する場合は、**Actions → collect → Run workflow** の `refetch_from` に
+日付（例: `2026-09-06`）を入れる。`chains` は空欄なら全チェーン、絞るときは空白区切り
+（例: `ethereum base`）。`refetch_from` を空欄のまま実行すると、通常の日次収集になる。
+
+### 日次収集の動き
+- 当日の 00:00 UTC の時点のブロックで1行を記録する。実行時刻が遅れても、記録する時点は
+  変わらない。
+- 当日に加えて直近2日（`collect.py` の `HEAL_DAYS`）も対象にする。前日までの実行が失敗して
+  欠けた日があれば、次の実行で自動的に埋まる。
+- 2026-09-11 から 2026-12 にかけての行は、当初「実行した時点の最新ブロック」で記録
+  されていた（`timestamp` 列は 00:00 UTC なのに、行と行の間隔が約16〜32時間まで
+  ばらついていた）。そろえ直すには `--refetch-from 2026-09-06` を実行する。
+- 日次収集と取り直しは同時に走らない（`collect.yml` の `concurrency`）。
 
 ## ファイル
 
 | | |
 |---|---|
 | `config.json` | チェーン・トークン・pool/factory の設定、`asset_class`/`pair`、`$10,000`/`±20%` の基準値（`position`） |
-| `collect.py` | 収集スクリプト（日次／backfill／`--verify` 対応） |
-| `.github/workflows/collect.yml` | 毎日自動実行・自動 commit |
+| `collect.py` | 収集スクリプト（日次／backfill／`--refetch-from`／`--verify` 対応） |
+| `tools/fetch_lp_extra.py` | ETH/BTC プール（Base・Ethereum）の日次データを取る。Actions では `collect.py` の後に毎日実行 |
+| `.github/workflows/collect.yml` | 毎日自動実行・自動 commit（手動実行では取り直しもできる） |
 | `index.html` | ダッシュボード（Chart.js のみ・ビルド不要） |
 | `data/*.csv` | 蓄積データ（`feeGrowthGlobal` は uint256 を10進文字列として保存） |
+| `data/extra/` | ETH/BTC プールの蓄積データ（`*.csv`）と、記録しているプールの一覧（`pools.json`）。ダッシュボードは読まない |
+| `tests/` | 模擬RPCを使ったテスト（`python tests/run_tests.py`） |
 
 ### CSV の列
 
@@ -155,6 +197,47 @@ token0/token1 それぞれの decimals（`pair`・チェーンにより 6 でも
 見かけ上インフレすることはない。また `pool` 列が前の行と変わった日（例: factory探索の
 結果、手数料ティア移行等で別プールに切り替わった場合）は、その日をまたいだ差分計算を
 自動的にスキップする（別コントラクトの累積値を跨いで引き算しないため）。
+
+## ETH/BTC プールのデータ（`data/extra/`）
+
+`tools/fetch_lp_extra.py` が、次のプールを1日1点ずつ記録する。ダッシュボード
+（`index.html`）はこのフォルダを読まない。LP の試算など、別の分析に使うためのデータ。
+
+| チェーン | ペア | 手数料 | ファイル |
+|---|---|---|---|
+| Base | WETH/cbBTC | 0.05%・0.30% | `ethbtc_base_cbbtc_<fee>.csv` |
+| Ethereum | WBTC/WETH | 0.05%・0.30% | `ethbtc_ethereum_wbtc_<fee>.csv` |
+
+- プールのアドレスは実行時に factory へ問い合わせて決め、`pools.json` に書き出す。
+  存在しない手数料ティアは飛ばす。
+- 読む前に、chainId・トークンの symbol と decimals・プールの token0/token1/fee を確かめる。
+  合わなければ書き込まずに止まる（環境変数の入れ違いに気付くため）。
+- 日付とブロック番号は `data/base.csv`・`data/ethereum.csv` の行をそのまま使う（同じ日の
+  ETH/USDC と同じブロックで読む）。このため必ず `collect.py` の後に実行する。
+  `--refetch-from` でブロック番号が変わった日は、こちらも取り直して置き換える。
+- 0.05% と 0.30% は常に両方記録する。「流動性が大きい方」を選び直すことはしない。
+- 列: `date, timestamp, block, chain, pool, feeTier, eth_is_token0, dec0, dec1,
+  btc_per_eth, tick, sqrtPriceX96, liquidity, feeGrowthGlobal0X128, feeGrowthGlobal1X128`。
+  `btc_per_eth` は「1 ETH あたりの BTC 枚数」。
+- `pools.json` の `matches_2026_09_dataset` は、2026年9月に別の手順で取った Base
+  WETH/cbBTC の値（5点）と、同じブロックで読んだ値が一致した数。`"5/5"` なら、同じ
+  プールを同じ方法で読めている。照合対象のないプールは `null`。
+- 途中で止まっても取得済み分は保存され、次の実行で続きから取る。RPC が未設定の
+  チェーンはスキップする。
+
+## テスト
+
+```bash
+python tests/run_tests.py      # 実際のRPC・APIキーは使わない（模擬RPCを自動で起動する）
+```
+`tests/mockrpc.py` が決まった規則で値を返す模擬RPCになり、`collect.py` と
+`tools/fetch_lp_extra.py` を一時フォルダで動かして、結果を正解と突き合わせる。
+確かめる内容: 取り直し、日次収集と欠けの自動補充、引数の扱い、固定していないチェーンの
+従来動作、ETH/BTC の取得、再実行で変化がないこと、中断からの再開、まとめ送りに
+対応していないRPC、429・502 が混ざる場合、チェーンの取り違え。
+
+確かめていないこと: 実際のRPC事業者の応答（回数制限の出方、古いブロックを読める範囲）、
+GitHub Actions 上での動作、ダッシュボードの表示。
 
 ## 指標の定義
 
@@ -209,6 +292,11 @@ token0/token1 それぞれの decimals（`pair`・チェーンにより 6 でも
   実際にコードを読んで独立に再現・検証した上で反映した（block_atの収束保証、
   RPC失敗時のチェーン単位の分離、日次集計の欠測日耐性、プール切り替え時の
   feeGrowthGlobal誤差分の防止、find_poolのdecimals正規化など）。
+
+2026-12 に加えた変更（プールの固定、`--refetch-from`、日次収集を 00:00 UTC の
+ブロックで記録する変更、`tools/fetch_lp_extra.py`）も、模擬RPC（`tests/`）での確認と、
+実データの写しで 2026-09-05 以前の行が変わらないことの確認のみで、変更を入れた時点では
+実RPC・GitHub Actions 上の動作は未確認。
 
 **したがって、初回セットアップ時に必ず `python collect.py --verify` を実RPCで
 実行し、以下を確認すること:**
