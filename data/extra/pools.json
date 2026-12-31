@@ -10,9 +10,9 @@
     "dec0": 18,
     "dec1": 8,
     "eth_is_token0": true,
-    "rows": 839,
+    "rows": 840,
     "first": "2024-09-13",
-    "last": "2026-12-30",
+    "last": "2026-12-31",
     "matches_2026_09_dataset": "0/5"
   },
   {
@@ -26,9 +26,9 @@
     "dec0": 18,
     "dec1": 8,
     "eth_is_token0": true,
-    "rows": 838,
+    "rows": 839,
     "first": "2024-09-14",
-    "last": "2026-12-30",
+    "last": "2026-12-31",
     "matches_2026_09_dataset": "5/5"
   },
   {
@@ -42,9 +42,9 @@
     "dec0": 8,
     "dec1": 18,
     "eth_is_token0": false,
-    "rows": 2016,
+    "rows": 2017,
     "first": "2021-06-24",
-    "last": "2026-12-30",
+    "last": "2026-12-31",
     "matches_2026_09_dataset": null
   },
   {
@@ -58,9 +58,9 @@
     "dec0": 8,
     "dec1": 18,
     "eth_is_token0": false,
-    "rows": 2016,
+    "rows": 2017,
     "first": "2021-06-24",
-    "last": "2026-12-30",
+    "last": "2026-12-31",
     "matches_2026_09_dataset": null
   }
 ]
