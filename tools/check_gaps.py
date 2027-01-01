@@ -34,6 +34,7 @@ def main(argv):
             print(f"::error::{path}: 欠測 {len(miss)}日 {' '.join(miss)}")
     if bad:
         print("直し方: Actions → collect → Run workflow の refetch_from に、いちばん古い欠測日を入れて実行する")
+        print("収集をやめたチェーンの場合は、その CSV を data/ の外へ移す（取り直しでは直らない）")
         return 1
     print(f"欠測なし（{len(paths)}ファイル、{end.isoformat()} まで直近{DAYS}日）")
     return 0
