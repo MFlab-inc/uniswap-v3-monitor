@@ -30,6 +30,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: run date
+        run: echo "RUN_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
       - name: collect
         env:
           RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
@@ -59,3 +61,8 @@ jobs:
           git add data/
           git diff --cached --quiet || git commit -m "data: $(date -u +%F)"
           git push || (git pull --rebase && git push)
+      # データを保存した後で抜けを確かめる。抜けがあれば実行が失敗扱いになる。
+      # チェーンを絞った手動実行では、他チェーンの当日分がまだ無いことがあるので確かめない。
+      - name: check gaps
+        if: ${{ !inputs.chains }}
+        run: python tools/check_gaps.py "$RUN_DATE"

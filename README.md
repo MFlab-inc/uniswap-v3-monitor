@@ -159,8 +159,10 @@ GitHub 上で実行する場合は、**Actions → collect → Run workflow** �
 ### 日次収集の動き
 - 当日の 00:00 UTC の時点のブロックで1行を記録する。実行時刻が遅れても、記録する時点は
   変わらない。
-- 当日に加えて直近2日（`collect.py` の `HEAL_DAYS`）も対象にする。前日までの実行が失敗して
+- 当日に加えて直近7日（`collect.py` の `HEAL_DAYS`）も対象にする。前日までの実行が失敗して
   欠けた日があれば、次の実行で自動的に埋まる。
+- commit の後に `tools/check_gaps.py` が直近30日の抜けを調べる。抜けがあるとその実行は
+  失敗扱いになる（取得できたデータは commit 済み）。実行自体が起きなかった場合は調べられない。
 - 2026-09-11 から 2026-12 にかけての行は、当初「実行した時点の最新ブロック」で記録
   されていた（`timestamp` 列は 00:00 UTC なのに、行と行の間隔が約16〜32時間まで
   ばらついていた）。そろえ直すには `--refetch-from 2026-09-06` を実行する。
@@ -173,6 +175,7 @@ GitHub 上で実行する場合は、**Actions → collect → Run workflow** �
 | `config.json` | チェーン・トークン・pool/factory の設定、`asset_class`/`pair`、`$10,000`/`±20%` の基準値（`position`） |
 | `collect.py` | 収集スクリプト（日次／backfill／`--refetch-from`／`--verify` 対応） |
 | `tools/fetch_lp_extra.py` | ETH/BTC プール（Base・Ethereum）の日次データを取る。Actions では `collect.py` の後に毎日実行 |
+| `tools/check_gaps.py` | `data/` の日付の抜けを調べる。Actions では commit の後に実行 |
 | `.github/workflows/collect.yml` | 毎日自動実行・自動 commit（手動実行では取り直しもできる） |
 | `index.html` | ダッシュボード（Chart.js のみ・ビルド不要） |
 | `data/*.csv` | 蓄積データ（`feeGrowthGlobal` は uint256 を10進文字列として保存） |

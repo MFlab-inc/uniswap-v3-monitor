@@ -248,6 +248,19 @@ def main():
         eth_before = {f: open(os.path.join(X, f)).read() for f in os.listdir(X) if "ethereum" in f}
         rc, out = run(["tools/fetch_lp_extra.py"], T, {"RPC_ETHEREUM": URL + "/base/ok"})
         ok("チェーンの取り違え（Ethereum用にBaseのURL）は、書き込まずに止まる", rc == 0 and "RPC のチェーンが違います（chainId=8453、想定=1）" in out and not os.path.exists(os.path.join(T, "data", "extra", "WRONG")) and {f: open(os.path.join(X, f)).read() for f in os.listdir(X) if "ethereum" in f} == eth_before, out[-300:])
+
+        print("\n【11】7日分の取りこぼしの補充と、欠測の検査  tools/check_gaps.py")
+        shutil.copy(os.path.join(PATCH, "tools", "check_gaps.py"), os.path.join(T, "tools"))
+        shutil.rmtree(X, ignore_errors=True)
+        rc, out = run(["collect.py", "--refetch-from", gone], T, RPCS)      # 【9】で消した日を戻す
+        full = [r["date"] for r in read(B)]
+        write(B, [r for r in read(B) if r["date"] < (TODAY - timedelta(days=6)).isoformat()])
+        rc, out = run(["tools/check_gaps.py"], T, {})
+        ok("抜けがあれば終了コード1で日付を示す", rc == 1 and "base.csv: 欠測 7日" in out and TODAY.isoformat() in out, out[-300:])
+        rc, out = run(["collect.py", "base"], T, RPCS)
+        ok("直近7日分の抜けは1回の実行で埋まる", rc == 0 and [r["date"] for r in read(B)] == full, out[-300:])
+        rc, out = run(["tools/check_gaps.py"], T, {})
+        ok("抜けがなければ終了コード0", rc == 0 and "欠測なし" in out, out[-300:])
     finally:
         srv.terminate()
     n_ok = sum(1 for _, c, _ in results if c)
