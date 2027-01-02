@@ -150,7 +150,8 @@ def main():
         rc, out = run(["collect.py", "etherium"], T, RPCS); ok("チェーン名の打ち間違いは止まる", rc == 2 and "不明な引数" in out, out[-200:])
         rc, out = run(["collect.py", "--refetch-from", "2026/09/06"], T, RPCS); ok("日付の形式違いは止まる", rc != 0)
         rc, out = run(["collect.py", "--backfill", "5", "--refetch-from", "2026-09-06"], T, RPCS); ok("両方の指定は止まる", rc == 2)
-        write(B, [r for r in read(B) if not ("2026-12-10" <= r["date"] <= "2026-12-12")])
+        d_from, d_to = (TODAY - timedelta(days=22)).isoformat(), (TODAY - timedelta(days=20)).isoformat()   # --backfill 30 の範囲内
+        write(B, [r for r in read(B) if not (d_from <= r["date"] <= d_to)])
         rc, out = run(["collect.py", "--backfill", "30", "base"], T, RPCS)
         ok("従来の --backfill も動く（base のみ・3日分を補充）", rc == 0 and "[base] +3件" in out and "[ethereum]" not in out, out[-300:])
         check_series("base（--backfill 後）", "base", M.B30, read(B), BS, "2026-09-06")
